@@ -1,0 +1,100 @@
+# Mapa de ideas: lee el Segundo Cerebro 2 en Notion, arma la gráfica cifrada y la publica en GitHub Pages.
+# Mientras falten los secretos o GitHub Pages esté apagado, el flujo termina en verde y deja un aviso (sin correos de fallo).
+name: Mapa de ideas
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'   # cada 15 minutos (GitHub a veces lo atrasa unos minutos)
+  workflow_dispatch: {}            # botón «Run workflow» para actualizar al momento
+  push:
+    paths:
+      - 'mapa-de-ideas/**'
+      - '.github/workflows/mapa-de-ideas.yml'
+
+permissions:
+  contents: write   # solo para el compromiso vacío que mantiene vivo el horario
+  pages: read
+
+concurrency:
+  group: mapa-de-ideas
+  cancel-in-progress: false
+
+jobs:
+  armar:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      publicar: ${{ steps.pages.outputs.on }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Recuperar lo que ya se leyó antes
+        uses: actions/cache/restore@v4
+        with:
+          path: mapa-de-ideas/.cache
+          key: mapa-cache-none
+          restore-keys: mapa-cache-
+
+      - name: Leer Notion y armar el mapa
+        id: build
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          GRAPH_KEY: ${{ secrets.GRAPH_KEY }}
+        run: node mapa-de-ideas/scripts/build-graph.mjs
+
+      - name: Guardar lo leído para la próxima vez
+        if: steps.build.outputs.built == 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: mapa-de-ideas/.cache
+          key: mapa-cache-${{ hashFiles('mapa-de-ideas/.cache/contenido.json') }}
+
+      - name: ¿GitHub Pages ya está encendido?
+        id: pages
+        if: steps.build.outputs.built == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/${{ github.repository }}/pages" --jq .build_type >/dev/null 2>&1; then
+            echo "on=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "on=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Mapa de ideas sin publicar::Enciende GitHub Pages en Settings → Pages → Source: GitHub Actions."
+          fi
+
+      - if: steps.pages.outputs.on == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: mapa-de-ideas/dist
+
+      - name: Mantener activo el horario
+        # GitHub apaga los horarios de un repositorio público tras 60 días sin cambios.
+        run: |
+          last=$(git log -1 --format=%ct)
+          if [ $(( ($(date +%s) - last) / 86400 )) -ge 45 ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "Mantener activo el Mapa de ideas"
+            git push
+          fi
+
+  publicar:
+    needs: armar
+    if: needs.armar.outputs.publicar == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
